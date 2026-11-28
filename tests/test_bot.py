@@ -345,6 +345,11 @@ class DeliveryTests(unittest.TestCase):
             ("Your verification code is: 4837", "4837"),
             ("4837 — ваш код для входа", "4837"),
             ("\n 4837 \n", "4837"),
+            ("Произвольный текст 04837", "04837"),
+            ("Произвольный текст 04837, затем 5234.", None),
+            ("Заявка 87654321. Пример: 04837.", "04837"),
+            ("1234567", None),
+            ("Code: 1234567", "1234567"),
             ("Code: 4837. Code: 4837.", "4837"),
             ("Заказ 4837, к оплате 5678 BYN.", None),
             ("Код: 4837; PIN: 5544", None),
@@ -360,7 +365,7 @@ class DeliveryTests(unittest.TestCase):
             ("Demo Bank. 3D-Secure kod= 064283. Summa platezha 101.25 BYN. Karta ****3491.", "064283"),
             ("3-D Secure kod dlya operacii v magazine. Nikomu ne peredavaite! 064283", "064283"),
             ("3-D Secure kod dlya operacii. Zakaz 3491. Nikomu ne peredavaite! 064283", None),
-            ("3-D Secure notice. Reference! 064283", None),
+            ("3-D Secure notice. Reference! 064283", "064283"),
             ("3-D Secure kod dlya operacii. Summa! 1000.50", None),
         )
         for text, expected in cases:

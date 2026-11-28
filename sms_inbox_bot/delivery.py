@@ -25,23 +25,14 @@ CODE_BEFORE_LABEL = re.compile(
     rf"{CODE_NUMBER}[ \t]*[:=–—-]?[ \t]*(?:(?:это|ваш|your)[ \t]+){{0,2}}{CODE_LABEL}",
     re.IGNORECASE,
 )
-SECURE_PAYMENT_LABEL = re.compile(rf"\b3[ -]?d[ -]?secure[ \t]+{CODE_LABEL}", re.IGNORECASE)
-TRAILING_CODE = re.compile(rf"[.!?]\s*{CODE_NUMBER}[.!?]?\s*\Z")
 
 
 def extract_code(text: str) -> str | None:
-    if re.fullmatch("[0-9]{4,8}", text.strip()):
-        return text.strip()
+    short_numbers = [number for number in CODE_TOKEN.findall(text) if len(number) <= 6]
+    if len(short_numbers) == 1:
+        return short_numbers[0]
     candidates = set(CODE_AFTER_LABEL.findall(text)) | set(CODE_BEFORE_LABEL.findall(text))
-    if len(candidates) == 1:
-        return candidates.pop()
-    if candidates or not SECURE_PAYMENT_LABEL.search(text):
-        return None
-    # Some payment SMS place the only code after a separate security warning.
-    trailing = TRAILING_CODE.search(text)
-    if trailing and CODE_TOKEN.findall(text) == [trailing.group(1)]:
-        return trailing.group(1)
-    return None
+    return candidates.pop() if len(candidates) == 1 else None
 
 
 def utf16_length(value: str) -> int:
