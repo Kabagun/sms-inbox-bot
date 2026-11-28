@@ -1,13 +1,17 @@
 import json
+import re
 from collections import Counter
 from hashlib import sha256
 from html import escape
+from uuid import uuid4
 
 from .clients import ApiError, Router, Stream, Telegram, copy_button
 
 
 SUBSCRIPTIONS = "Подписки"
 HELP = "Помощь"
+LINK = "Моя ссылка"
+APPLICATIONS = "Заявки"
 PUBLIC_HELP_URL = "https://github.com/Kabagun/sms-inbox-bot#send-a-message"
 MAIN_KEYBOARD = {
     "keyboard": [[{"text": SUBSCRIPTIONS}, {"text": HELP}]],
@@ -18,6 +22,7 @@ MAIN_KEYBOARD = {
 def help_view(
     router_public_origin: str | None, *,
     device_url: str | None = None, service: str = "example", sender: str = "EXAMPLE",
+    display_sender: bool = False,
 ) -> dict:
     origin = router_public_origin or "https://sms.example.com"
     endpoint = escape(device_url or f"{origin}/v1/sms/<device-token>")
@@ -34,6 +39,12 @@ def help_view(
         "Это персональный адрес приёма. " if device_url
         else "Получите персональный адрес у владельца потока. "
     )
+    sender_hint = (
+        "<code>sender</code> — подпись, которая будет видна в Telegram.\n\n"
+        if display_sender else
+        "<code>sender</code> — зарегистрированный отправитель. "
+        "Если у потока один отправитель, это поле можно опустить.\n\n"
+    )
     return {
         "text": (
             "<b>Как отправить сообщение</b>\n\n"
@@ -42,8 +53,7 @@ def help_view(
             f"<pre>{escape(example, quote=False)}</pre>\n\n"
             "<code>service</code> — имя зарегистрированного потока. "
             "<code>text</code> — полный текст сообщения. "
-            "<code>sender</code> — зарегистрированный отправитель. "
-            "Если у потока один отправитель, это поле можно опустить.\n\n"
+            f"{sender_hint}"
             "Дополнительно можно передать <code>received_at</code> "
             "(ISO 8601 с часовым поясом) и <code>device_id</code> "
             "(идентификатор источника для защиты от повторов).\n\n"
@@ -59,6 +69,30 @@ def help_view(
                 copy_link,
             ]],
         },
+    }
+
+
+def private_chat_id(sender: dict, chat: dict) -> int | None:
+    user_id = sender.get("id")
+    if (
+        type(user_id) is int and 0 < user_id < 2**52
+        and chat.get("type") == "private" and chat.get("id") == user_id
+    ):
+        return user_id
+    return None
+
+
+def device_view(url: str, *, rotated: bool = False) -> dict:
+    heading = "Ссылка обновлена" if rotated else "Твой адрес для отправки SMS"
+    note = "\n\nОбнови адрес в своих автоматизациях." if rotated else ""
+    return {
+        "text": f"<b>{heading}</b>\n\n<code>{escape(url)}</code>{note}",
+        "parse_mode": "HTML",
+        "link_preview_options": {"is_disabled": True},
+        "reply_markup": {"inline_keyboard": [
+            [copy_button("Копировать адрес POST", url)],
+            [{"text": "Перевыпустить ссылку", "callback_data": "device:confirm"}],
+        ]},
     }
 
 
@@ -90,19 +124,30 @@ class Menu:
         self, router: Router, telegram: Telegram, recipient_id: int, *,
         router_public_origin: str | None = None,
         device_url: str | None = None, help_service: str = "example", help_sender: str = "EXAMPLE",
+        manage_device: bool = False, admin: bool = False, display_sender: bool = False,
     ) -> None:
         self.router = router
         self.telegram = telegram
         self.recipient_id = recipient_id
-        self.help_response = help_view(
-            router_public_origin, device_url=device_url, service=help_service, sender=help_sender,
-        )
+        self.router_public_origin = router_public_origin
+        self.device_url = device_url
+        self.help_service = help_service
+        self.help_sender = help_sender
+        self.manage_device = manage_device
+        self.display_sender = display_sender
+        self.keyboard = MAIN_KEYBOARD
+        if manage_device:
+            controls = [{"text": LINK}]
+            if admin:
+                controls.append({"text": APPLICATIONS})
+            self.keyboard = {**MAIN_KEYBOARD, "keyboard": [*MAIN_KEYBOARD["keyboard"], controls]}
 
     def _is_recipient(self, sender: dict, chat: dict) -> bool:
-        return (
-            chat.get("type") == "private"
-            and chat.get("id") == self.recipient_id
-            and sender.get("id") == self.recipient_id
+        return private_chat_id(sender, chat) == self.recipient_id
+
+    def welcome(self, text: str = "В «Подписках» можно выбрать, какие SMS получать здесь.") -> None:
+        self.telegram.call(
+            "sendMessage", chat_id=self.recipient_id, text=text, reply_markup=self.keyboard,
         )
 
     def handle(self, update: dict) -> None:
@@ -116,11 +161,7 @@ class Menu:
             return
         text = message.get("text", "")
         if text.partition(" ")[0] == "/start":
-            self.telegram.call(
-                "sendMessage", chat_id=self.recipient_id,
-                text="В «Подписках» можно выбрать, какие SMS получать здесь.",
-                reply_markup=MAIN_KEYBOARD,
-            )
+            self.welcome()
         elif text == SUBSCRIPTIONS:
             try:
                 view = subscription_view(self.router.streams())
@@ -128,10 +169,24 @@ class Menu:
                 view = {"text": "Подписки сейчас недоступны. Попробуйте позже."}
             self.telegram.call("sendMessage", chat_id=self.recipient_id, **view)
         elif text == HELP:
-            self.telegram.call(
-                "sendMessage", chat_id=self.recipient_id,
-                **self.help_response,
-            )
+            self._show_help()
+        elif text == LINK and self.manage_device:
+            try:
+                view = device_view(self.router.device_url())
+            except ApiError:
+                view = {"text": "Ссылка пока недоступна. Попробуй позже."}
+            self.telegram.call("sendMessage", chat_id=self.recipient_id, protect_content=True, **view)
+
+    def _show_help(self) -> None:
+        try:
+            url = self.router.device_url() if self.manage_device else self.device_url
+        except ApiError:
+            url = None
+        view = help_view(
+            self.router_public_origin, device_url=url, service=self.help_service,
+            sender=self.help_sender, display_sender=self.display_sender,
+        )
+        self.telegram.call("sendMessage", chat_id=self.recipient_id, **view)
 
     def _handle_callback(self, query: dict) -> None:
         message = query.get("message", {})
@@ -139,10 +194,13 @@ class Menu:
             return
         query_id = query["id"]
         if message.get("date") == 0:
-            self._answer(query_id, "Откройте «Подписки» снова.")
+            self._answer(query_id, "Открой раздел снова.")
             return
 
         action, _, data = query.get("data", "").partition(":")
+        if action == "device" and self.manage_device:
+            self._handle_device(query_id, message["message_id"], data)
+            return
         target, _, key = data.partition(":")
         if action != "sub" or target not in {"0", "1"} or len(key) != 32:
             self._answer(query_id, "Откройте «Подписки» снова.")
@@ -162,6 +220,32 @@ class Menu:
         self.telegram.call(
             "editMessageText", chat_id=self.recipient_id, message_id=message["message_id"],
             **subscription_view(streams),
+        )
+        self._answer(query_id)
+
+    def _handle_device(self, query_id: str, message_id: int, action: str) -> None:
+        if action == "confirm":
+            operation_id = uuid4().hex
+            view = {
+                "text": "Старый адрес перестанет принимать SMS. Перевыпустить ссылку?",
+                "reply_markup": {"inline_keyboard": [
+                    [{"text": "Перевыпустить", "callback_data": f"device:rotate:{operation_id}"}],
+                    [{"text": "Назад", "callback_data": "device:show"}],
+                ]},
+            }
+        elif action == "show" or re.fullmatch(r"rotate:[a-f0-9]{32}", action):
+            rotating = action.startswith("rotate:")
+            try:
+                url = self.router.rotate_device(action.split(":")[1]) if rotating else self.router.device_url()
+            except ApiError:
+                self._answer(query_id, "Шлюз не ответил. Нажми ту же кнопку ещё раз.")
+                return
+            view = device_view(url, rotated=rotating)
+        else:
+            self._answer(query_id, "Открой «Моя ссылка» снова.")
+            return
+        self.telegram.call(
+            "editMessageText", chat_id=self.recipient_id, message_id=message_id, **view,
         )
         self._answer(query_id)
 

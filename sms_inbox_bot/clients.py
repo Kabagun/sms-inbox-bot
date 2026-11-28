@@ -1,8 +1,9 @@
 import http.client
 import json
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
@@ -79,6 +80,27 @@ class Sms:
     received_at: str
 
 
+@dataclass(frozen=True)
+class ProvisionedAccount:
+    app_token: str = field(repr=False)
+    service: str
+    sender: str
+
+
+def valid_device_url(value: object) -> bool:
+    if not isinstance(value, str) or len(value) > 256 or re.search(r"[\s?#<>\\]", value):
+        return False
+    try:
+        url = urlsplit(value)
+        return bool(
+            url.scheme == "https" and url.hostname and url.port != 0
+            and url.username is None and not url.query and not url.fragment
+            and re.fullmatch(r"/v1/sms/[A-Za-z0-9_-]{43}", url.path)
+        )
+    except ValueError:
+        return False
+
+
 def read_stream(value: dict) -> Stream:
     stream = Stream(value["id"], value["service"], value["enabled"])
     if not all(isinstance(field, str) for field in (stream.id, stream.service)):
@@ -140,6 +162,47 @@ class Router:
 
     def acknowledge(self, message_id: str) -> None:
         self._request("DELETE", f"/inbox/{quote(message_id, safe='')}", expected=204)
+
+    def device_url(self) -> str:
+        return self._read_device_url(self._request("GET", "/device"))
+
+    def rotate_device(self, operation_id: str) -> str:
+        path = f"/device/rotation/{quote(operation_id, safe='')}"
+        return self._read_device_url(self._request("PUT", path))
+
+    @staticmethod
+    def _read_device_url(response: object) -> str:
+        url = response.get("device_webhook_url") if isinstance(response, dict) else None
+        if not valid_device_url(url):
+            raise ApiError("Router device", "invalid ingestion URL")
+        return url
+
+
+class RouterProvisioner:
+    def __init__(self, base_url: str, token: str) -> None:
+        self.base_url = f"{base_url.rstrip('/')}/internal/v1/inbox-bot/profiles"
+        self.token = token
+
+    def provision(self, profile_id: str) -> ProvisionedAccount:
+        status, response = request_json(
+            "Router provision profile", "PUT",
+            f"{self.base_url}/{quote(profile_id, safe='')}", token=self.token,
+        )
+        if status != 200:
+            raise ApiError("Router provision profile", f"HTTP {status}")
+        try:
+            token = response["app_token"]
+            service = response["service"]
+            sender = response["sender"]
+            if (
+                not re.fullmatch(r"[!-~]{32,256}", token)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", service)
+                or not 1 <= len(sender) <= 128 or not sender.strip() or not sender.isprintable()
+            ):
+                raise ValueError
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise ApiError("Router provision profile", "invalid account response") from None
+        return ProvisionedAccount(token, service, sender)
 
 
 class Telegram:

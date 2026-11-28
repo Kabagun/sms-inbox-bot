@@ -4,16 +4,18 @@ import re
 import signal
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
 from typing import Callable
 from urllib.parse import urlsplit
 
-from .clients import ApiError, Router, Telegram
-from .delivery import Delivery, DeliveryReceipts
+from .accounts import Account, Accounts
+from .clients import ApiError, Router, RouterProvisioner, Telegram, valid_device_url
+from .delivery import Delivery, DeliveryReceipts, ScheduledDelivery
 from .menu import Menu
+from .registration import RegistrationMenu
 
 
 LOG = logging.getLogger("sms_inbox_bot")
@@ -32,6 +34,7 @@ class Settings:
     router_device_url: str | None = field(default=None, repr=False)
     help_service: str = "example"
     help_sender: str = "EXAMPLE"
+    provisioning_token: str | None = field(default=None, repr=False)
 
     @classmethod
     def load(cls) -> "Settings":
@@ -72,19 +75,8 @@ class Settings:
             except ValueError:
                 raise ValueError("Set SMS_ROUTER_PUBLIC_ORIGIN to a public HTTPS origin.") from None
         device_url = os.environ.get("SMS_ROUTER_DEVICE_URL", "")
-        if device_url:
-            try:
-                device = urlsplit(device_url)
-                if (
-                    device.scheme != "https" or not device.hostname or device.port == 0
-                    or device.username is not None or device.query or device.fragment
-                    or not re.fullmatch(r"/v1/sms/[A-Za-z0-9_-]{43}", device.path)
-                    or len(device_url) > 256
-                    or re.search(r"[\s?#<>\\]", device_url)
-                ):
-                    raise ValueError
-            except ValueError:
-                raise ValueError("Set SMS_ROUTER_DEVICE_URL to a personal HTTPS ingestion URL.") from None
+        if device_url and not valid_device_url(device_url):
+            raise ValueError("Set SMS_ROUTER_DEVICE_URL to a personal HTTPS ingestion URL.")
         help_service = os.environ.get("SMS_ROUTER_HELP_SERVICE", "example")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", help_service):
             raise ValueError("Set SMS_ROUTER_HELP_SERVICE to the registered service name.")
@@ -94,6 +86,9 @@ class Settings:
             or not help_sender.isprintable()
         ):
             raise ValueError("Set SMS_ROUTER_HELP_SENDER to the registered sender.")
+        provisioning_token = os.environ.get("SMS_INBOX_BOT_PROVISIONING_TOKEN", "")
+        if provisioning_token and not re.fullmatch(r"[!-~]{32,256}", provisioning_token):
+            raise ValueError("Set SMS_INBOX_BOT_PROVISIONING_TOKEN to a dedicated provisioning token.")
         return cls(
             telegram_token, router_token, int(recipient), router_url,
             Path(os.environ.get("SMS_INBOX_STATE_DIR", "state")),
@@ -101,6 +96,7 @@ class Settings:
             device_url or None,
             help_service,
             help_sender,
+            provisioning_token or None,
         )
 
 
@@ -122,16 +118,7 @@ def poll_until_stopped(
                 stop.wait(idle_seconds)
 
 
-def serve(settings: Settings, stop: Event) -> None:
-    router = Router(settings.router_url, settings.router_token)
-    telegram = Telegram(settings.telegram_token)
-    menu = Menu(
-        router, telegram, settings.recipient_id,
-        router_public_origin=settings.router_public_origin,
-        device_url=settings.router_device_url,
-        help_service=settings.help_service,
-        help_sender=settings.help_sender,
-    )
+def poll_telegram(telegram: Telegram, handle: Callable[[dict], None], stop: Event) -> None:
     offset = None
 
     def poll_updates() -> bool:
@@ -150,7 +137,7 @@ def serve(settings: Settings, stop: Event) -> None:
             if not isinstance(update, dict) or type(update.get("update_id")) is not int:
                 raise ApiError("Telegram getUpdates", "invalid update")
             try:
-                menu.handle(update)
+                handle(update)
             except ApiError as error:
                 if error.retryable:
                     raise
@@ -158,16 +145,66 @@ def serve(settings: Settings, stop: Event) -> None:
             offset = update["update_id"] + 1
         return bool(updates)
 
-    def run_delivery() -> None:
-        with closing(DeliveryReceipts(settings.state_dir / "receipts.sqlite3")) as receipts:
-            delivery = Delivery(router, telegram, settings.recipient_id, receipts)
-            poll_until_stopped(stop, lambda: delivery.poll(stop), idle_seconds=INBOX_INTERVAL)
+    poll_until_stopped(stop, poll_updates, idle_seconds=0.1)
 
-    with ThreadPoolExecutor(max_workers=1) as workers:
-        worker = workers.submit(run_delivery)
+
+def poll_delivery(settings: Settings, router: Router, telegram: Telegram, stop: Event) -> None:
+    with ExitStack() as resources:
+        receipts = resources.enter_context(closing(DeliveryReceipts(settings.state_dir / "receipts.sqlite3")))
+        owner = Delivery(router, telegram, settings.recipient_id, receipts)
+        if not settings.provisioning_token:
+            poll_until_stopped(stop, lambda: owner.poll(stop), idle_seconds=INBOX_INTERVAL)
+            return
+
+        accounts = resources.enter_context(closing(Accounts(settings.state_dir / "accounts.sqlite3")))
+        inboxes = {"owner": ScheduledDelivery(owner)}
+
+        def poll_accounts() -> bool:
+            for account in accounts.approved():
+                if account.profile_id not in inboxes:
+                    account_router = Router(settings.router_url, account.app_token)
+                    path = settings.state_dir / f"receipts-{account.profile_id}.sqlite3"
+                    user_receipts = resources.enter_context(closing(DeliveryReceipts(path)))
+                    inbox = Delivery(account_router, telegram, account.chat_id, user_receipts)
+                    inboxes[account.profile_id] = ScheduledDelivery(inbox)
+            more_work = False
+            for inbox in inboxes.values():
+                more_work = inbox.poll(stop) or more_work
+            return more_work
+
+        poll_until_stopped(stop, poll_accounts, idle_seconds=INBOX_INTERVAL)
+
+
+def serve(settings: Settings, stop: Event) -> None:
+    router = Router(settings.router_url, settings.router_token)
+    telegram = Telegram(settings.telegram_token)
+    admin = Menu(
+        router, telegram, settings.recipient_id,
+        router_public_origin=settings.router_public_origin,
+        device_url=settings.router_device_url,
+        help_service=settings.help_service,
+        help_sender=settings.help_sender,
+        manage_device=bool(settings.provisioning_token), admin=True,
+    )
+
+    def menu_for(account: Account) -> Menu:
+        return Menu(
+            Router(settings.router_url, account.app_token), telegram, account.chat_id,
+            router_public_origin=settings.router_public_origin,
+            help_service=account.service, help_sender=account.sender,
+            manage_device=True, display_sender=True,
+        )
+
+    with ExitStack() as resources, ThreadPoolExecutor(max_workers=1) as workers:
+        handle = admin.handle
+        if settings.provisioning_token:
+            accounts = resources.enter_context(closing(Accounts(settings.state_dir / "accounts.sqlite3")))
+            provisioner = RouterProvisioner(settings.router_url, settings.provisioning_token)
+            handle = RegistrationMenu(accounts, provisioner, telegram, admin, menu_for).handle
+        worker = workers.submit(poll_delivery, settings, router, telegram, stop)
         worker.add_done_callback(lambda _: stop.set())
         try:
-            poll_until_stopped(stop, poll_updates, idle_seconds=0.1)
+            poll_telegram(telegram, handle, stop)
         finally:
             stop.set()
         worker.result()

@@ -1,12 +1,15 @@
+import logging
 import re
 import sqlite3
 from pathlib import Path
 from threading import Event
+from time import monotonic
 
-from .clients import Router, Sms, Telegram
+from .clients import ApiError, Router, Sms, Telegram
 
 
 INBOX_LIMIT = 25
+LOG = logging.getLogger("sms_inbox_bot")
 TELEGRAM_TEXT_LIMIT = 4096
 CONTINUATION = "SMS (продолжение)\n"
 CODE_LABEL = r"\b(?:код|code|otp|pin)\b"
@@ -160,3 +163,24 @@ class Delivery:
             self.router.acknowledge(sms.id)
             self.receipts.remove(sms.id)
         return len(messages) >= INBOX_LIMIT
+
+
+class ScheduledDelivery:
+    def __init__(self, delivery: Delivery) -> None:
+        self.delivery = delivery
+        self.retry_at = 0.0
+        self.backoff = 1
+
+    def poll(self, stop: Event) -> bool:
+        if stop.is_set() or monotonic() < self.retry_at:
+            return False
+        try:
+            more_work = self.delivery.poll(stop)
+        except ApiError as error:
+            delay = max(self.backoff, error.retry_after)
+            self.retry_at = monotonic() + delay
+            self.backoff = min(self.backoff * 2, 60)
+            LOG.warning("%s. Retrying this inbox in %s seconds.", error, delay)
+            return False
+        self.backoff = 1
+        return more_work

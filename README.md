@@ -1,6 +1,6 @@
 # SMS Inbox Bot
 
-SMS Inbox Bot delivers incoming messages from SMS Router to one private Telegram chat. The **Подписки** button lists the streams granted to the bot's router app. Tap a stream to turn delivery on or off.
+SMS Inbox Bot delivers incoming messages from SMS Router to private Telegram chats. The configured owner can approve new accounts when member registration is enabled. The **Подписки** button lists the streams granted to the current account. Tap a stream to turn delivery on or off.
 
 The **Помощь** button shows the JSON format for submitting messages and offers a shareable setup link. When configured with a personal device URL, it displays and copies that URL only in the recipient's private chat.
 
@@ -23,6 +23,8 @@ Content-Type: application/json
 
 Use the exact registered `service` and put the full message in `text`. The `sender` field must match a registered sender. You can omit it when the stream has one sender, or omit `service` when the sender matches exactly one registered stream for this device. SMS Router also accepts optional `received_at` (timezone-qualified ISO 8601) and `device_id` (a deduplication input).
 
+For a newly approved account, use the default `sms` service. It accepts a `sender` label for display in Telegram, which can be omitted. The default stream starts subscribed.
+
 The stream must be shared with the bot's router app and enabled under **Подписки** to receive new messages in Telegram. Share the setup page or this guide. Send credential-bearing device URLs only to their designated users.
 
 ## Configure
@@ -34,13 +36,22 @@ Create a Telegram bot, then open its private chat from the recipient account and
 | Variable | Value |
 | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | Token for this Telegram bot |
-| `TELEGRAM_RECIPIENT_ID` | Positive numeric Telegram user ID of the recipient |
-| `SMS_ROUTER_APP_TOKEN` | Bearer token issued to the dedicated router app |
+| `TELEGRAM_RECIPIENT_ID` | Positive numeric Telegram user ID of the owner and sole administrator |
+| `SMS_ROUTER_APP_TOKEN` | Scoped bearer token for the owner's existing router app |
+| `SMS_INBOX_BOT_PROVISIONING_TOKEN` | Optional dedicated router provisioning bearer. Enables the approval flow and link management. |
 | `SMS_ROUTER_BASE_URL` | Router base URL, defaults to `http://127.0.0.1:18090`. Use HTTPS when connecting over an untrusted network. |
 | `SMS_ROUTER_PUBLIC_ORIGIN` | Optional public HTTPS origin of SMS Router, used for the endpoint example and the shareable setup link. Uses this document's guide when unset. |
-| `SMS_ROUTER_DEVICE_URL` | Optional personal HTTPS ingestion URL, including its device token. Store it outside the checkout with the other credentials. |
+| `SMS_ROUTER_DEVICE_URL` | Optional owner HTTPS ingestion URL in single-user mode, including its device token. Store it outside the checkout with the other credentials. |
 | `SMS_ROUTER_HELP_SERVICE`, `SMS_ROUTER_HELP_SENDER` | Optional registered service and sender shown in the bot's JSON example |
 | `SMS_INBOX_STATE_DIR` | Writable directory for delivery receipts, defaults to `state/` in the working directory |
+
+### Registration
+
+Provide the dedicated provisioning bearer through a protected environment file after SMS Router enables managed profiles and binds the owner's existing app to its device. The owner keeps the same app token and inbox. Users tap **Запросить доступ** in a private chat. The owner can approve each request from the prompt or **Заявки**. An approved account receives a dedicated app credential and opens its own device link through **Моя ссылка** in its private chat.
+
+**Перевыпустить ссылку** asks for confirmation and replaces the old device URL. Update every automation that used the previous URL. Retries of the same confirmation use the same rotation ID. The owner and each member have separate delivery receipts. Preserve the state directory across updates because it also holds approved profiles and their scoped router credentials. Restrict access to this directory to the bot's Unix account.
+
+The provisioning bearer is used for `PUT /internal/v1/inbox-bot/profiles/{profile_id}`. Device lookup and rotation use the selected user's app bearer on `GET /internal/v1/app/device` and `PUT /internal/v1/app/device/rotation/{operation_id}`.
 
 ## Run
 
@@ -56,7 +67,7 @@ On a Linux host managed by systemd, point `WorkingDirectory` at the checkout and
 
 ## Delivery behavior
 
-Only updates from the configured Telegram user in their private chat are handled. The router's bearer token controls which streams and inbox items the bot can access.
+The owner and approved users can access the bot in their own private chats. Pending users can request access and see their request status. Each account's scoped router token controls which streams and inbox items it can access.
 
 The bot quotes the full SMS below a heading for the service and a sender line. Telegram displays the delivery time. When the bot recognizes one numeric code, it highlights the digits in the quote and offers **Копировать код**. Long messages are split into multiple Telegram messages, with the copy button attached to the last part. The bot acknowledges the inbox item after Telegram confirms every part. Local receipts store item IDs and progress without retaining SMS text. If delivery fails, the bot retries with backoff while the item is available under the router's retention policy. Telegram's rate-limit delay is honored.
 
@@ -68,4 +79,4 @@ If Telegram accepts a message and the response is lost or the process stops befo
 python -m unittest discover -s tests -v
 ```
 
-The tests use loopback HTTP doubles for both APIs and synthetic SMS content and credentials. The router double covers the application endpoints for listing streams, updating subscriptions, reading the inbox, and acknowledging deliveries.
+The tests use loopback HTTP doubles and synthetic SMS content and credentials. They cover subscriptions, deliveries, owner approval, account isolation, and the scoped device endpoints.
