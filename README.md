@@ -58,7 +58,7 @@ On a Linux host managed by systemd, point `WorkingDirectory` at the checkout and
 
 Only updates from the configured Telegram user in their private chat are handled. The router's bearer token controls which streams and inbox items the bot can access.
 
-The bot sends the full SMS below a single highlighted line showing the service and sender. Telegram displays the delivery time. The bot extracts recognizable numeric codes from the SMS text and offers **Копировать код** when it finds one code. Long messages are split into multiple Telegram messages, with the copy button attached to the last part. The bot acknowledges the inbox item after Telegram confirms every part. Local receipts store item IDs and progress without retaining SMS text. If delivery fails, the bot retries with backoff while the item is available under the router's retention policy. Telegram's rate-limit delay is honored.
+The bot quotes the full SMS below a heading for the service and a sender line. Telegram displays the delivery time. When the bot recognizes one numeric code, it highlights the digits in the quote and offers **Копировать код**. Long messages are split into multiple Telegram messages, with the copy button attached to the last part. The bot acknowledges the inbox item after Telegram confirms every part. Local receipts store item IDs and progress without retaining SMS text. If delivery fails, the bot retries with backoff while the item is available under the router's retention policy. Telegram's rate-limit delay is honored.
 
 If Telegram accepts a message and the response is lost or the process stops before saving the receipt, the next attempt may deliver that part again. Keep the router's inbox IDs stable for pending items.
 

@@ -327,7 +327,12 @@ class DeliveryTests(unittest.TestCase):
         self.poll()
 
         self.telegram.send_sms.assert_called_once_with(
-            RECIPIENT, CONTINUATION + suffix, entities=None, copy_code=None,
+            RECIPIENT, CONTINUATION + suffix,
+            entities=[{
+                "type": "blockquote", "offset": len(CONTINUATION),
+                "length": len(suffix.encode("utf-16-le")) // 2,
+            }],
+            copy_code=None,
         )
         self.router.acknowledge.assert_called_once_with("item-legacy")
 
@@ -401,9 +406,9 @@ class HttpTests(unittest.TestCase):
         sms = {
             "id": "sample-message",
             "stream_id": "sample-stream",
-            "service": "example",
+            "service": "mts",
             "sender": "DEMO 🧪",
-            "text": "Код подтверждений для Пример Кабинет 048377. Тестовый текст <demo>.",
+            "text": "🧪 Код подтверждений для Пример Кабинет 048377. Тестовый текст <demo>.",
             "received_at": RECEIVED_AT,
         }
 
@@ -470,7 +475,7 @@ class HttpTests(unittest.TestCase):
         ]
         self.assertEqual(len(sends), 1)
         index, payload = sends[0]
-        self.assertEqual(payload["text"], f'SMS · example · DEMO 🧪\n\n{sms["text"]}')
+        self.assertEqual(payload["text"], f'✉️ МТС\nОтправитель · DEMO 🧪\n\n{sms["text"]}')
         self.assertEqual(payload["chat_id"], RECIPIENT)
         self.assertNotIn("parse_mode", payload)
         self.assertEqual(payload["reply_markup"], {"inline_keyboard": [[{
@@ -481,9 +486,13 @@ class HttpTests(unittest.TestCase):
         for entity in payload["entities"]:
             start = 2 * entity["offset"]
             end = start + 2 * entity["length"]
-            self.assertEqual(entity["type"], "bold")
-            highlighted.append(encoded_message[start:end].decode("utf-16-le"))
-        self.assertEqual(highlighted, ["SMS · example · DEMO 🧪"])
+            highlighted.append((entity["type"], encoded_message[start:end].decode("utf-16-le")))
+        self.assertEqual(highlighted, [
+            ("bold", "✉️ МТС"),
+            ("italic", "Отправитель · DEMO 🧪"),
+            ("blockquote", sms["text"]),
+            ("bold", "048377"),
+        ])
         self.assertLess(index, next(i for i, call in enumerate(calls) if call[0] == "DELETE"))
 
 

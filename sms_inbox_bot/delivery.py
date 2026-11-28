@@ -11,6 +11,7 @@ TELEGRAM_TEXT_LIMIT = 4096
 CONTINUATION = "SMS (продолжение)\n"
 CODE_LABEL = r"\b(?:код|code|otp|pin)\b"
 CODE_NUMBER = r"(?<![\w+])(?<![0-9][.\-–—])([0-9]{4,8})(?!\w|[.\-–—][0-9])"
+CODE_TOKEN = re.compile(CODE_NUMBER)
 CODE_AFTER_LABEL = re.compile(
     rf"{CODE_LABEL}(?:[ \t]+(?:для[ \t]+)?(?:подтверждени[яй]|авторизации|входа|доступа|проверки|is))?"
     rf"(?:[ \t]+для(?:[ \t]+[^\W\d_]+){{1,6}})?"
@@ -30,10 +31,37 @@ def extract_code(text: str) -> str | None:
     return candidates.pop() if len(candidates) == 1 else None
 
 
-def sms_header_entities(part: str) -> list[dict]:
-    title = part.split("\n", 1)[0]
-    title_length = len(title.encode("utf-16-le")) // 2
-    return [{"type": "bold", "offset": 0, "length": title_length}]
+def utf16_length(value: str) -> int:
+    return len(value.encode("utf-16-le")) // 2
+
+
+def sms_entities(part: str, *, first: bool, code: str | None) -> list[dict]:
+    entities = []
+    if first:
+        header, _, body = part.partition("\n\n")
+        title, _, sender = header.partition("\n")
+        title_length = utf16_length(title)
+        entities.append({"type": "bold", "offset": 0, "length": title_length})
+        if sender.startswith("Отправитель · "):
+            entities.append({
+                "type": "italic", "offset": title_length + 1, "length": utf16_length(sender),
+            })
+    else:
+        body = part.removeprefix(CONTINUATION)
+    if not body.strip():
+        return entities
+
+    offset = utf16_length(part.removesuffix(body))
+    entities.append({"type": "blockquote", "offset": offset, "length": utf16_length(body)})
+    if code:
+        for match in CODE_TOKEN.finditer(body):
+            if match.group(1) == code:
+                entities.append({
+                    "type": "bold",
+                    "offset": offset + utf16_length(body[:match.start(1)]),
+                    "length": len(code),
+                })
+    return entities
 
 
 def sms_parts(sms: Sms) -> list[str]:
@@ -55,8 +83,11 @@ def sms_parts(sms: Sms) -> list[str]:
     parts.append(prefix + text[start:])
     if parts[0].startswith(old_header):
         sender = " ".join(sms.sender.split())
-        title = " · ".join(filter(None, ("SMS", sms.service, sender)))
-        parts[0] = f"{title}\n\n{parts[0][len(old_header):]}"
+        service = "МТС" if sms.service == "mts" else sms.service
+        header = f"✉️ {service}"
+        if sender:
+            header += f"\nОтправитель · {sender}"
+        parts[0] = f"{header}\n\n{parts[0][len(old_header):]}"
     return parts
 
 
@@ -122,7 +153,7 @@ class Delivery:
                 self.telegram.send_sms(
                     self.recipient_id,
                     part,
-                    entities=sms_header_entities(part) if part_index == 0 else None,
+                    entities=sms_entities(part, first=part_index == 0, code=code),
                     copy_code=code if part_index == len(parts) - 1 else None,
                 )
                 self.receipts.record_part(sms.id, part_index + 1)
