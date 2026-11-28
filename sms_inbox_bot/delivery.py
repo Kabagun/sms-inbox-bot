@@ -12,7 +12,8 @@ CONTINUATION = "SMS (продолжение)\n"
 CODE_LABEL = r"\b(?:код|code|otp|pin)\b"
 CODE_NUMBER = r"(?<![\w+])(?<![0-9][.\-–—])([0-9]{4,8})(?!\w|[.\-–—][0-9])"
 CODE_AFTER_LABEL = re.compile(
-    rf"{CODE_LABEL}(?:[ \t]+(?:для[ \t]+)?(?:подтверждения|авторизации|входа|доступа|проверки|is))?"
+    rf"{CODE_LABEL}(?:[ \t]+(?:для[ \t]+)?(?:подтверждени[яй]|авторизации|входа|доступа|проверки|is))?"
+    rf"(?:[ \t]+для(?:[ \t]+[^\W\d_]+){{1,6}})?"
     rf"[ \t]*[:=–—-]?[ \t]*(?:\r?\n[ \t]*)?{CODE_NUMBER}",
     re.IGNORECASE,
 )
@@ -30,21 +31,15 @@ def extract_code(text: str) -> str | None:
 
 
 def sms_header_entities(part: str) -> list[dict]:
-    title, _, tail = part.partition("\n")
-    sender, _, _ = tail.partition("\n")
+    title = part.split("\n", 1)[0]
     title_length = len(title.encode("utf-16-le")) // 2
-    entities = [{"type": "bold", "offset": 0, "length": title_length}]
-    if sender.startswith("Отправитель: "):
-        entities.append({
-            "type": "bold",
-            "offset": title_length + 1,
-            "length": len(sender.encode("utf-16-le")) // 2,
-        })
-    return entities
+    return [{"type": "bold", "offset": 0, "length": title_length}]
 
 
 def sms_parts(sms: Sms) -> list[str]:
-    text = f"SMS · {sms.service}\nОтправитель: {sms.sender}\nПолучено: {sms.received_at}\n\n{sms.text}"
+    # Use the original split positions so existing delivery receipts can still resume.
+    old_header = f"SMS · {sms.service}\nОтправитель: {sms.sender}\nПолучено: {sms.received_at}\n\n"
+    text = old_header + sms.text
     parts = []
     start = 0
     units = 0
@@ -58,6 +53,10 @@ def sms_parts(sms: Sms) -> list[str]:
             units = len(prefix)
         units += width
     parts.append(prefix + text[start:])
+    if parts[0].startswith(old_header):
+        sender = " ".join(sms.sender.split())
+        title = " · ".join(filter(None, ("SMS", sms.service, sender)))
+        parts[0] = f"{title}\n\n{parts[0][len(old_header):]}"
     return parts
 
 

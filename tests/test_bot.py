@@ -314,9 +314,29 @@ class DeliveryTests(unittest.TestCase):
                 self.poll()
         self.router.acknowledge.assert_not_called()
 
+    def test_new_layout_resumes_at_the_previous_split_boundary(self):
+        old_header = f"SMS · example\nОтправитель: DEMO\nПолучено: {RECEIVED_AT}\n\n"
+        first_body = "x" * (4096 - len(old_header))
+        suffix = "🧪 remaining text"
+        self.router.inbox.return_value = [
+            Sms("item-legacy", "example", "DEMO", first_body + suffix, RECEIVED_AT)
+        ]
+        with closing(DeliveryReceipts(self.path)) as receipts:
+            receipts.record_part("item-legacy", 1)
+
+        self.poll()
+
+        self.telegram.send_sms.assert_called_once_with(
+            RECIPIENT, CONTINUATION + suffix, entities=None, copy_code=None,
+        )
+        self.router.acknowledge.assert_called_once_with("item-legacy")
+
     def test_extracts_a_unique_labeled_code_without_copying_unrelated_numbers(self):
         cases = (
             ("Код подтверждения: 012345. Заказ 4837.", "012345"),
+            ("Ваш код подтверждений для Пример Кабинет 052317\nНе передавайте его.", "052317"),
+            ("Код подтверждения для Example Mobile: 052317.", "052317"),
+            ("Код для Пример Кабинет 052317. PIN: 5544", None),
             ("Your verification code is: 4837", "4837"),
             ("4837 — ваш код для входа", "4837"),
             ("\n 4837 \n", "4837"),
@@ -383,7 +403,7 @@ class HttpTests(unittest.TestCase):
             "stream_id": "sample-stream",
             "service": "example",
             "sender": "DEMO 🧪",
-            "text": "Verification code: 048377. A synthetic SMS with markup <demo>.",
+            "text": "Код подтверждений для Пример Кабинет 048377. Тестовый текст <demo>.",
             "received_at": RECEIVED_AT,
         }
 
@@ -450,7 +470,7 @@ class HttpTests(unittest.TestCase):
         ]
         self.assertEqual(len(sends), 1)
         index, payload = sends[0]
-        self.assertIn(sms["text"], payload["text"])
+        self.assertEqual(payload["text"], f'SMS · example · DEMO 🧪\n\n{sms["text"]}')
         self.assertEqual(payload["chat_id"], RECIPIENT)
         self.assertNotIn("parse_mode", payload)
         self.assertEqual(payload["reply_markup"], {"inline_keyboard": [[{
@@ -463,7 +483,7 @@ class HttpTests(unittest.TestCase):
             end = start + 2 * entity["length"]
             self.assertEqual(entity["type"], "bold")
             highlighted.append(encoded_message[start:end].decode("utf-16-le"))
-        self.assertEqual(highlighted, ["SMS · example", "Отправитель: DEMO 🧪"])
+        self.assertEqual(highlighted, ["SMS · example · DEMO 🧪"])
         self.assertLess(index, next(i for i, call in enumerate(calls) if call[0] == "DELETE"))
 
 
