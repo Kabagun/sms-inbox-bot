@@ -137,10 +137,11 @@ class Menu:
         self.display_sender = display_sender
         self.keyboard = MAIN_KEYBOARD
         if manage_device:
-            controls = [{"text": LINK}]
-            if admin:
-                controls.append({"text": APPLICATIONS})
-            self.keyboard = {**MAIN_KEYBOARD, "keyboard": [*MAIN_KEYBOARD["keyboard"], controls]}
+            rows = (
+                [[{"text": SUBSCRIPTIONS}, {"text": LINK}], [{"text": APPLICATIONS}, {"text": HELP}]]
+                if admin else [*MAIN_KEYBOARD["keyboard"], [{"text": LINK}]]
+            )
+            self.keyboard = {**MAIN_KEYBOARD, "keyboard": rows}
 
     def _is_recipient(self, sender: dict, chat: dict) -> bool:
         return private_chat_id(sender, chat) == self.recipient_id

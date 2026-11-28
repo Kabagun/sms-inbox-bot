@@ -144,10 +144,16 @@ class RegistrationTests(unittest.TestCase):
 
         self.menu.handle(message(SECOND_APPLICANT, "/start"))
         keyboard = self.telegram.call.call_args.kwargs["reply_markup"]["keyboard"]
-        self.assertEqual(keyboard[-1], [{"text": LINK}])
+        self.assertEqual(keyboard, [
+            [{"text": SUBSCRIPTIONS}, {"text": HELP}],
+            [{"text": LINK}],
+        ])
         self.menu.handle(message(ADMIN, "/start"))
         keyboard = self.telegram.call.call_args.kwargs["reply_markup"]["keyboard"]
-        self.assertEqual(keyboard[-1], [{"text": LINK}, {"text": APPLICATIONS}])
+        self.assertEqual(keyboard, [
+            [{"text": SUBSCRIPTIONS}, {"text": LINK}],
+            [{"text": APPLICATIONS}, {"text": HELP}],
+        ])
 
         self.menu.handle(callback(APPLICANT, "device:confirm"))
         confirm = self.telegram.call.call_args_list[-2].kwargs
