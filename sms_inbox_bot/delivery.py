@@ -12,7 +12,7 @@ INBOX_LIMIT = 25
 LOG = logging.getLogger("sms_inbox_bot")
 TELEGRAM_TEXT_LIMIT = 4096
 CONTINUATION = "SMS (продолжение)\n"
-CODE_LABEL = r"\b(?:код|code|otp|pin)\b"
+CODE_LABEL = r"\b(?:код|kod|code|otp|pin)\b"
 CODE_NUMBER = r"(?<![\w+])(?<![0-9][.\-–—])([0-9]{4,8})(?!\w|[.\-–—][0-9])"
 CODE_TOKEN = re.compile(CODE_NUMBER)
 CODE_AFTER_LABEL = re.compile(
@@ -25,13 +25,23 @@ CODE_BEFORE_LABEL = re.compile(
     rf"{CODE_NUMBER}[ \t]*[:=–—-]?[ \t]*(?:(?:это|ваш|your)[ \t]+){{0,2}}{CODE_LABEL}",
     re.IGNORECASE,
 )
+SECURE_PAYMENT_LABEL = re.compile(rf"\b3[ -]?d[ -]?secure[ \t]+{CODE_LABEL}", re.IGNORECASE)
+TRAILING_CODE = re.compile(rf"[.!?]\s*{CODE_NUMBER}[.!?]?\s*\Z")
 
 
 def extract_code(text: str) -> str | None:
     if re.fullmatch("[0-9]{4,8}", text.strip()):
         return text.strip()
     candidates = set(CODE_AFTER_LABEL.findall(text)) | set(CODE_BEFORE_LABEL.findall(text))
-    return candidates.pop() if len(candidates) == 1 else None
+    if len(candidates) == 1:
+        return candidates.pop()
+    if candidates or not SECURE_PAYMENT_LABEL.search(text):
+        return None
+    # Some payment SMS place the only code after a separate security warning.
+    trailing = TRAILING_CODE.search(text)
+    if trailing and CODE_TOKEN.findall(text) == [trailing.group(1)]:
+        return trailing.group(1)
+    return None
 
 
 def utf16_length(value: str) -> int:
