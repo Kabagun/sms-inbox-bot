@@ -1,5 +1,9 @@
 # Repository instructions
 
+## Release audience
+
+- Telegram bot audience: `owner-only`.
+
 <!-- codex-config:bots:begin -->
 <!-- codex-config:source bots/AGENTS.md -->
 
