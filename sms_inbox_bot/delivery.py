@@ -13,10 +13,14 @@ LOG = logging.getLogger("sms_inbox_bot")
 TELEGRAM_TEXT_LIMIT = 4096
 CONTINUATION = "SMS (продолжение)\n"
 CODE_LABEL = r"\b(?:код|kod|code|otp|pin)\b"
+CODE_QUALIFIER = (
+    r"(?:подтверждени[яй]|podtver(?:zh|j)deni(?:ya|ia|ja|a|e)|"
+    r"авторизации|входа|доступа|проверки|is)"
+)
 CODE_NUMBER = r"(?<![\w+])(?<![0-9][.\-–—])([0-9]{4,8})(?!\w|[.\-–—][0-9])"
 CODE_TOKEN = re.compile(CODE_NUMBER)
 CODE_AFTER_LABEL = re.compile(
-    rf"{CODE_LABEL}(?:[ \t]+(?:для[ \t]+)?(?:подтверждени[яй]|авторизации|входа|доступа|проверки|is))?"
+    rf"{CODE_LABEL}(?:[ \t]+(?:для[ \t]+)?{CODE_QUALIFIER})?"
     rf"(?:[ \t]+для(?:[ \t]+[^\W\d_]+){{1,6}})?"
     rf"[ \t]*[:=–—-]?[ \t]*(?:\r?\n[ \t]*)?{CODE_NUMBER}",
     re.IGNORECASE,

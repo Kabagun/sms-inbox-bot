@@ -367,6 +367,8 @@ class DeliveryTests(unittest.TestCase):
             ("3-D Secure kod dlya operacii. Zakaz 3491. Nikomu ne peredavaite! 064283", None),
             ("3-D Secure notice. Reference! 064283", "064283"),
             ("3-D Secure kod dlya operacii. Summa! 1000.50", None),
+            ("Karta #3491. KOD PODTVERZHDENIYA = 064283", "064283"),
+            ("Karta #3491. Kod podtverjdenia:064283. PIN: 5544", None),
         )
         for text, expected in cases:
             with self.subTest(text=text):
@@ -425,7 +427,7 @@ class HttpTests(unittest.TestCase):
             "stream_id": "sample-stream",
             "service": "mts",
             "sender": "DEMO 🧪",
-            "text": "🧪 Код подтверждений для Пример Кабинет 048377. Тестовый текст <demo>.",
+            "text": "🧪 Pokupka po karte #3491. Beregi kod! Kod podtverjdenia:048377. <demo>",
             "received_at": RECEIVED_AT,
         }
 
