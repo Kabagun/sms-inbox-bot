@@ -271,12 +271,9 @@ class DeliveryTests(unittest.TestCase):
         sms = Sms("item-1", "example", "DEMO", text, RECEIVED_AT)
         parts = sms_parts(sms)
         self.assertGreater(len(parts), 2)
-        self.assertTrue(all(len(part.encode("utf-16-le")) // 2 <= 4096 for part in parts))
-        self.assertEqual(
-            parts[0].split("\n\n", 1)[1]
-            + "".join(part.removeprefix(CONTINUATION) for part in parts[1:]),
-            text,
-        )
+        self.assertTrue(all(len(part.text.encode("utf-16-le")) // 2 <= 4096 for part in parts))
+        self.assertTrue(all(part.text.startswith(part.body) for part in parts))
+        self.assertEqual("".join(part.body for part in parts), text)
         self.router.inbox.return_value = [sms]
         self.telegram.send_sms.side_effect = [None, ApiError("Telegram", "connection failed")]
         with self.assertRaises(ApiError):
@@ -289,8 +286,7 @@ class DeliveryTests(unittest.TestCase):
             self.poll()
         self.assertEqual(
             [call.args for call in self.telegram.send_sms.call_args_list],
-            [(RECIPIENT, parts[0]), (RECIPIENT, parts[1])]
-            + [(RECIPIENT, part) for part in parts[1:]],
+            [(RECIPIENT, part.text) for part in parts[:2] + parts[1:]],
         )
         self.assertEqual(
             [call.kwargs["copy_code"] for call in self.telegram.send_sms.call_args_list],
@@ -315,11 +311,12 @@ class DeliveryTests(unittest.TestCase):
         self.router.acknowledge.assert_not_called()
 
     def test_new_layout_resumes_at_the_previous_split_boundary(self):
-        old_header = f"SMS · example\nОтправитель: DEMO\nПолучено: {RECEIVED_AT}\n\n"
-        first_body = "x" * (4096 - len(old_header))
+        sender = "DEMO 🧪"
+        old_header = f"SMS · example\nОтправитель: {sender}\nПолучено: {RECEIVED_AT}\n\n"
+        first_body = "x" * (4096 - len(old_header.encode("utf-16-le")) // 2)
         suffix = "🧪 remaining text"
         self.router.inbox.return_value = [
-            Sms("item-legacy", "example", "DEMO", first_body + suffix, RECEIVED_AT)
+            Sms("item-legacy", "example", sender, first_body + suffix, RECEIVED_AT)
         ]
         with closing(DeliveryReceipts(self.path)) as receipts:
             receipts.record_part("item-legacy", 1)
@@ -327,9 +324,9 @@ class DeliveryTests(unittest.TestCase):
         self.poll()
 
         self.telegram.send_sms.assert_called_once_with(
-            RECIPIENT, CONTINUATION + suffix,
+            RECIPIENT, f"{suffix}\n{CONTINUATION}",
             entities=[{
-                "type": "blockquote", "offset": len(CONTINUATION),
+                "type": "blockquote", "offset": 0,
                 "length": len(suffix.encode("utf-16-le")) // 2,
             }],
             copy_code=None,
@@ -427,7 +424,7 @@ class HttpTests(unittest.TestCase):
             "stream_id": "sample-stream",
             "service": "mts",
             "sender": "DEMO 🧪",
-            "text": "🧪 Pokupka po karte #3491. Beregi kod! Kod podtverjdenia:048377. <demo>",
+            "text": "🧪 Pokupka po karte #3491. Beregi kod! Kod podtverjdenia:048377.\n\n<demo>",
             "received_at": RECEIVED_AT,
         }
 
@@ -494,7 +491,7 @@ class HttpTests(unittest.TestCase):
         ]
         self.assertEqual(len(sends), 1)
         index, payload = sends[0]
-        self.assertEqual(payload["text"], f'✉️ МТС\nОтправитель · DEMO 🧪\n\n{sms["text"]}')
+        self.assertEqual(payload["text"], f'{sms["text"]}\n\n✉️ МТС\nОтправитель · DEMO 🧪')
         self.assertEqual(payload["chat_id"], RECIPIENT)
         self.assertNotIn("parse_mode", payload)
         self.assertEqual(payload["reply_markup"], {"inline_keyboard": [[{
@@ -507,10 +504,10 @@ class HttpTests(unittest.TestCase):
             end = start + 2 * entity["length"]
             highlighted.append((entity["type"], encoded_message[start:end].decode("utf-16-le")))
         self.assertEqual(highlighted, [
-            ("bold", "✉️ МТС"),
-            ("italic", "Отправитель · DEMO 🧪"),
             ("blockquote", sms["text"]),
             ("bold", "048377"),
+            ("bold", "✉️ МТС"),
+            ("italic", "Отправитель · DEMO 🧪"),
         ])
         self.assertLess(index, next(i for i, call in enumerate(calls) if call[0] == "DELETE"))
 
