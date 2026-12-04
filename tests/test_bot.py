@@ -272,7 +272,8 @@ class DeliveryTests(unittest.TestCase):
         parts = sms_parts(sms)
         self.assertGreater(len(parts), 2)
         self.assertTrue(all(len(part.text.encode("utf-16-le")) // 2 <= 4096 for part in parts))
-        self.assertTrue(all(part.text.startswith(part.body) for part in parts))
+        self.assertTrue(all(part.text.startswith(part.body) for part in parts[:-1]))
+        self.assertTrue(parts[-1].text.startswith(f"Код: 048377\n\n{parts[-1].body}"))
         self.assertEqual("".join(part.body for part in parts), text)
         self.router.inbox.return_value = [sms]
         self.telegram.send_sms.side_effect = [None, ApiError("Telegram", "connection failed")]
@@ -332,6 +333,18 @@ class DeliveryTests(unittest.TestCase):
             copy_code=None,
         )
         self.router.acknowledge.assert_called_once_with("item-legacy")
+
+    def test_code_line_fits_on_a_full_final_part(self):
+        old_header = f"SMS · example\nОтправитель: DEMO\nПолучено: {RECEIVED_AT}\n\n"
+        leading = "Code: 01234567. ".ljust(4096 - len(old_header), "x")
+        tail = "y" * (4096 - 1 - len(CONTINUATION))
+        sms = Sms("item-long", "example", "DEMO", leading + tail, RECEIVED_AT)
+
+        first, final = sms_parts(sms)
+
+        self.assertEqual(first.body, leading)
+        self.assertEqual(final.text, f"Код: 01234567\n\n{tail}")
+        self.assertLessEqual(len(final.text.encode("utf-16-le")) // 2, 4096)
 
     def test_extracts_a_unique_labeled_code_without_copying_unrelated_numbers(self):
         cases = (
@@ -491,7 +504,7 @@ class HttpTests(unittest.TestCase):
         ]
         self.assertEqual(len(sends), 1)
         index, payload = sends[0]
-        self.assertEqual(payload["text"], f'{sms["text"]}\n\n✉️ МТС\nОтправитель · DEMO 🧪')
+        self.assertEqual(payload["text"], f'Код: 048377\n\n{sms["text"]}\n\n✉️ МТС\nОтправитель · DEMO 🧪')
         self.assertEqual(payload["chat_id"], RECIPIENT)
         self.assertNotIn("parse_mode", payload)
         self.assertEqual(payload["reply_markup"], {"inline_keyboard": [[{
@@ -504,6 +517,7 @@ class HttpTests(unittest.TestCase):
             end = start + 2 * entity["length"]
             highlighted.append((entity["type"], encoded_message[start:end].decode("utf-16-le")))
         self.assertEqual(highlighted, [
+            ("bold", "Код: 048377"),
             ("blockquote", sms["text"]),
             ("bold", "048377"),
             ("bold", "✉️ МТС"),

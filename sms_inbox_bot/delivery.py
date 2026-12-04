@@ -1,7 +1,7 @@
 import logging
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -49,29 +49,39 @@ class SmsPart:
     body: str
     title: str | None = None
     sender_line: str = ""
+    code: str | None = None
+
+    @property
+    def prefix(self) -> str:
+        return f"Код: {self.code}\n\n" if self.code else ""
 
     @property
     def text(self) -> str:
+        text = self.prefix + self.body
         if self.title is None:
-            return f"{self.body}\n{CONTINUATION}"
+            # The code line uses the space reserved for the continuation label.
+            return text if self.code else f"{text}\n{CONTINUATION}"
         footer = f"{self.title}\n{self.sender_line}" if self.sender_line else self.title
-        return f"{self.body}\n\n{footer}"
+        return f"{text}\n\n{footer}"
 
 
 def sms_entities(part: SmsPart, *, code: str | None) -> list[dict]:
+    body_offset = utf16_length(part.prefix)
     body_length = utf16_length(part.body)
     entities = []
+    if part.code:
+        entities.append({"type": "bold", "offset": 0, "length": body_offset - 2})
     if part.body.strip():
-        entities.append({"type": "blockquote", "offset": 0, "length": body_length})
+        entities.append({"type": "blockquote", "offset": body_offset, "length": body_length})
         if code:
             for match in CODE_TOKEN.finditer(part.body):
                 if match.group(1) == code:
                     entities.append({
-                        "type": "bold", "offset": utf16_length(part.body[:match.start(1)]),
+                        "type": "bold", "offset": body_offset + utf16_length(part.body[:match.start(1)]),
                         "length": len(code),
                     })
     if part.title is not None:
-        title_offset = body_length + 2
+        title_offset = body_offset + body_length + 2
         title_length = utf16_length(part.title)
         entities.append({"type": "bold", "offset": title_offset, "length": title_length})
         if part.sender_line:
@@ -102,6 +112,8 @@ def sms_parts(sms: Sms) -> list[SmsPart]:
     service = "МТС" if sms.service == "mts" else sms.service
     parts = [SmsPart(chunks[0], f"✉️ {service}", sender_line)]
     parts.extend(SmsPart(chunk) for chunk in chunks[1:])
+    # Telegram previews the latest message, which is the final part of a long SMS.
+    parts[-1] = replace(parts[-1], code=extract_code(sms.text))
     return parts
 
 
@@ -159,7 +171,7 @@ class Delivery:
         for sms in messages:
             parts = sms_parts(sms)
             sent = self.receipts.sent_parts(sms.id)
-            code = extract_code(sms.text)
+            code = parts[-1].code
             for part_index in range(sent, len(parts)):
                 if stop.is_set():
                     return False
@@ -168,7 +180,7 @@ class Delivery:
                     self.recipient_id,
                     part.text,
                     entities=sms_entities(part, code=code),
-                    copy_code=code if part_index == len(parts) - 1 else None,
+                    copy_code=part.code,
                 )
                 self.receipts.record_part(sms.id, part_index + 1)
             self.router.acknowledge(sms.id)
